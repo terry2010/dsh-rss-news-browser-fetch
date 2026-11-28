@@ -20,6 +20,9 @@ export declare class TabPool {
     private connecting?;
     private tabs;
     private inflight;
+    /** 池属 targetId 全集：池自建或收编过的 tab 都登记——sweep 收割"脱管但还活着"的孤儿。
+     *  用户经 openPage 开的页不登记：它们不归池管，巡检绝不能误伤。 */
+    private readonly poolTargets;
     private readonly log;
     constructor(inst: ChromeInstance, log: LogSink, 
     /** 返回 true 的域跳过漂移修复——授权登录中（用户可能正跨域 OAuth），抢回 tab 会打断流程。

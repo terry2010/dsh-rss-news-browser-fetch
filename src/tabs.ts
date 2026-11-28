@@ -33,6 +33,9 @@ export class TabPool {
   private connecting?: Promise<Cdp>
   private tabs = new Map<string, PageTab>() // domain → tab
   private inflight = new Map<string, Promise<PageTab>>() // domain → ensure 进行中（并发去重，防双开 tab）
+  /** 池属 targetId 全集：池自建或收编过的 tab 都登记——sweep 收割"脱管但还活着"的孤儿。
+   *  用户经 openPage 开的页不登记：它们不归池管，巡检绝不能误伤。 */
+  private readonly poolTargets = new Set<string>()
   private readonly log: LogSink
 
   constructor(
@@ -106,29 +109,46 @@ export class TabPool {
         host = await this.originHost(cdp, cached.sessionId).catch(() => undefined)
         if (host === domain) return cached
       }
-      this.tabs.delete(domain) // session 失效或修不回来 → 走下方重建
+      // session 失效或修不回来 → 走下方重建；遗弃前把旧 tab 关掉——只删 map 不 close
+      // 的话 tab 就成孤儿留在窗口里：轻量页持续 302 跨域（SSO/挑战/地域跳）的域
+      // 每次 ensure 都走这条路，+1 孤儿/次，长期运行=窗口 tab 堆积（线上观测）
+      this.tabs.delete(domain)
+      this.poolTargets.delete(cached.targetId)
+      await cdp.call('Target.closeTarget', { targetId: cached.targetId }).catch(() => {})
     }
 
     // 找已存在的同域 tab：仅冷启动时首 tab 可能还在导航中——先等它落地，避免同 URL 双开。
     // （非冷启动的缓存 miss 直接 createTarget，不再白等 3.2s 轮询）
     let target = pages.find((t) => sameHost(t.url))
     if (!target && cold) target = await this.waitForTarget(cdp, (t) => sameHost(t.url))
+    let created = false
     if (!target) {
       const { targetId } = await cdp.call<{ targetId: string }>('Target.createTarget', { url: want, background: true })
       target = { targetId, type: 'page', url: want }
+      created = true
       await this.waitLoaded(cdp, targetId, sameHost)
     }
-    const { sessionId } = await cdp.call<{ sessionId: string }>('Target.attachToTarget', { targetId: target.targetId, flatten: true })
-    const tab: PageTab = { targetId: target.targetId, sessionId, url: target.url }
-    // 轻量页加载失败会停在 chrome-error://（opaque origin，页面 fetch 必挂且不自愈）——
-    // origin 校验不属目标域时回退到域根页兜底
-    let host = await this.originHost(cdp, sessionId).catch(() => undefined)
-    if (host !== domain) {
-      await cdp.call('Page.navigate', { url: `https://${domain}/` }, sessionId).catch(() => {})
-      await this.waitLoaded(cdp, target.targetId, (u) => safeUrl(u)?.hostname === domain)
+    this.poolTargets.add(target.targetId) // 自建/收编即刻登记为池属——此后若脱管，sweep 能收割
+    try {
+      const { sessionId } = await cdp.call<{ sessionId: string }>('Target.attachToTarget', { targetId: target.targetId, flatten: true })
+      const tab: PageTab = { targetId: target.targetId, sessionId, url: target.url }
+      // 轻量页加载失败会停在 chrome-error://（opaque origin，页面 fetch 必挂且不自愈）——
+      // origin 校验不属目标域时回退到域根页兜底
+      let host = await this.originHost(cdp, sessionId).catch(() => undefined)
+      if (host !== domain) {
+        await cdp.call('Page.navigate', { url: `https://${domain}/` }, sessionId).catch(() => {})
+        await this.waitLoaded(cdp, target.targetId, (u) => safeUrl(u)?.hostname === domain)
+      }
+      this.tabs.set(domain, tab)
+      return tab
+    } catch (e) {
+      // attach/修复途中挂 → 只收自建的 tab（复用到的现存页可能是用户的，不能动）
+      if (created) {
+        this.poolTargets.delete(target.targetId)
+        await cdp.call('Target.closeTarget', { targetId: target.targetId }).catch(() => {})
+      }
+      throw e
     }
-    this.tabs.set(domain, tab)
-    return tab
   }
 
   /** 短轮询等一个满足条件的 page target 出现（冷启动首个 tab 正在导航时用）。 */
@@ -265,8 +285,19 @@ export class TabPool {
       const { cdp } = await this.conn()
       const { targetInfos } = await cdp.call<{ targetInfos: TargetInfo[] }>('Target.getTargets')
       const alive = new Set((targetInfos ?? []).filter((t) => t.type === 'page').map((t) => t.targetId))
+      const tracked = new Set([...this.tabs.values()].map((t) => t.targetId))
+      // 孤儿收割：池属（自建/收编过）但已不在域表里、却还活着的页 → 关掉。
+      // 覆盖一切"建了没进 map"的泄漏路径（含未来新引入的）；用户 openPage 页不在集内，不误伤。
+      for (const tid of [...this.poolTargets]) {
+        if (!alive.has(tid)) { this.poolTargets.delete(tid); continue }
+        if (!tracked.has(tid)) {
+          this.poolTargets.delete(tid)
+          await cdp.call('Target.closeTarget', { targetId: tid }).catch(() => {})
+          this.log.info(`reaped orphan pool tab ${tid}`)
+        }
+      }
       for (const [domain, tab] of [...this.tabs]) {
-        if (!alive.has(tab.targetId)) this.tabs.delete(domain) // 用户关了 tab → 下次 ensure 重建
+        if (!alive.has(tab.targetId)) { this.tabs.delete(domain); this.poolTargets.delete(tab.targetId) } // 用户关了 tab → 下次 ensure 重建
       }
       for (const domain of this.tabs.keys()) {
         if (this.skipDrift?.(domain)) continue
@@ -280,6 +311,7 @@ export class TabPool {
 
   async close(): Promise<void> {
     this.tabs.clear()
+    this.poolTargets.clear()
     this.cdp?.close()
     this.cdp = undefined
   }

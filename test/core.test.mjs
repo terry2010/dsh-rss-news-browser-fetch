@@ -142,3 +142,110 @@ test('resolveWebPath: 遍历拒绝；合法路径保留（.. 字符删除的误�
 test('lightPageFor: 轻量页是域的 robots.txt', () => {
   assert.equal(lightPageFor('a.com'), 'https://a.com/robots.txt')
 })
+
+// ---- TabPool 孤儿 tab 收割（ensure 修复失败/attach 失败两条泄漏路径） ----
+
+function fakeInst() {
+  return {
+    ensure: async () => ({ port: 1, httpBase: 'http://127.0.0.1:1', browserWsUrl: 'ws://x' }),
+    consumeColdStart: () => false,
+    running: true,
+  }
+}
+
+test('TabPool.ensure: 修不回 origin 的缓存 tab 被关闭而非遗弃成孤儿', async () => {
+  const { TabPool } = await import('../lib/tabs.js')
+  const { Cdp } = await import('../lib/cdp.js')
+  const calls = []
+  // t1：缓存 tab，URL 能 nav 回轻量页但 document origin 始终停在跨域（SSO 反弹）——修复注定失败
+  const pages = [{ targetId: 't1', type: 'page', url: 'https://evil.com/x' }]
+  const fake = {
+    closed: false, close() { this.closed = true },
+    async call(method, params, sessionId) {
+      calls.push({ method, params, sessionId })
+      if (method === 'Target.getTargets') return { targetInfos: pages.map((p) => ({ ...p })) }
+      if (method === 'Runtime.evaluate') return { result: { value: sessionId === 's2' ? 'https://d.com' : 'https://evil.com' } }
+      if (method === 'Page.navigate') { if (sessionId === 's1') pages[0].url = 'https://d.com/robots.txt'; return {} }
+      if (method === 'Target.closeTarget') { const i = pages.findIndex((p) => p.targetId === params.targetId); if (i >= 0) pages.splice(i, 1); return {} }
+      if (method === 'Target.createTarget') { pages.push({ targetId: 't2', type: 'page', url: 'https://d.com/robots.txt' }); return { targetId: 't2' } }
+      if (method === 'Target.attachToTarget') return { sessionId: 's2' }
+      return {}
+    },
+  }
+  const orig = Cdp.connect
+  Cdp.connect = async () => fake
+  try {
+    const pool = new TabPool(fakeInst(), { info() {}, warn() {}, error() {} })
+    pool.tabs.set('d.com', { targetId: 't1', sessionId: 's1', url: 'https://d.com/robots.txt' })
+    const tab = await pool.ensure('d.com')
+    assert.equal(tab.targetId, 't2', 'rebuilt tab returned')
+    assert.deepEqual(
+      calls.filter((c) => c.method === 'Target.closeTarget').map((c) => c.params.targetId),
+      ['t1'], 'unrepaired cached tab must be closed, not orphaned in the window',
+    )
+  } finally { Cdp.connect = orig }
+})
+
+test('TabPool.ensure: attachToTarget 失败时收掉刚 createTarget 的 tab', async () => {
+  const { TabPool } = await import('../lib/tabs.js')
+  const { Cdp } = await import('../lib/cdp.js')
+  const calls = []
+  const pages = []
+  const fake = {
+    closed: false, close() { this.closed = true },
+    async call(method, params) {
+      calls.push({ method, params })
+      if (method === 'Target.getTargets') return { targetInfos: pages.map((p) => ({ ...p })) }
+      if (method === 'Target.createTarget') { pages.push({ targetId: 't9', type: 'page', url: 'https://d.com/robots.txt' }); return { targetId: 't9' } }
+      if (method === 'Target.attachToTarget') throw new Error('target gone')
+      if (method === 'Target.closeTarget') return {}
+      return {}
+    },
+  }
+  const orig = Cdp.connect
+  Cdp.connect = async () => fake
+  try {
+    const pool = new TabPool(fakeInst(), { info() {}, warn() {}, error() {} })
+    await assert.rejects(() => pool.ensure('d.com'), /target gone/)
+    assert.deepEqual(
+      calls.filter((c) => c.method === 'Target.closeTarget').map((c) => c.params.targetId),
+      ['t9'], 'half-created tab must be closed, not left as an orphan',
+    )
+  } finally { Cdp.connect = orig }
+})
+
+test('TabPool.sweep: 收割脱管的池属孤儿 tab，用户页不受波及', async () => {
+  const { TabPool } = await import('../lib/tabs.js')
+  const { Cdp } = await import('../lib/cdp.js')
+  const calls = []
+  // t_ok=在管域 tab；t_orphan=池属但已脱管（泄漏产物）；t_user=用户 openPage 开的页
+  const pages = [
+    { targetId: 't_ok', type: 'page', url: 'https://d.com/robots.txt' },
+    { targetId: 't_orphan', type: 'page', url: 'https://sso.evil.com/login' },
+    { targetId: 't_user', type: 'page', url: 'https://anything.example/' },
+  ]
+  const fake = {
+    closed: false, close() { this.closed = true },
+    async call(method, params) {
+      calls.push({ method, params })
+      if (method === 'Target.getTargets') return { targetInfos: pages.map((p) => ({ ...p })) }
+      if (method === 'Runtime.evaluate') return { result: { value: 'https://d.com/robots.txt' } }
+      return {}
+    },
+  }
+  const orig = Cdp.connect
+  Cdp.connect = async () => fake
+  try {
+    const pool = new TabPool(fakeInst(), { info() {}, warn() {}, error() {} })
+    pool.tabs.set('d.com', { targetId: 't_ok', sessionId: 's1', url: 'https://d.com/robots.txt' })
+    pool.poolTargets.add('t_ok')
+    pool.poolTargets.add('t_orphan') // 池曾经建过、map 已丢——典型孤儿
+    await pool.sweep()
+    assert.deepEqual(
+      calls.filter((c) => c.method === 'Target.closeTarget').map((c) => c.params.targetId),
+      ['t_orphan'], 'only the untracked pool-owned page is reaped; user page untouched',
+    )
+    assert.equal(pool.poolTargets.has('t_user'), false)
+    assert.equal(pool.poolTargets.has('t_ok'), true, 'live tracked tab stays registered')
+  } finally { Cdp.connect = orig }
+})
