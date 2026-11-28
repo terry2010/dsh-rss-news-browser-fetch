@@ -3,39 +3,62 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>这是 dsh 插件启动的浏览器（不是病毒）</title>
+<title>这是 dsh 插件打开的浏览器，不是病毒</title>
 <style>
-  :root { color-scheme: light dark }
-  body { font: 15px/1.7 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
-         max-width: 640px; margin: 48px auto; padding: 0 20px }
-  h1 { font-size: 20px }
-  h2 { font-size: 16px; margin-top: 28px }
-  code { background: rgba(127,127,127,.15); padding: 1px 5px; border-radius: 4px }
-  .tag { display: inline-block; font-size: 12px; border: 1px solid rgba(127,127,127,.4);
-         border-radius: 4px; padding: 1px 6px; margin-right: 6px; vertical-align: 2px }
-  footer { margin-top: 36px; font-size: 13px; opacity: .6 }
+  body { font: 16px/1.9 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+         max-width: 620px; margin: 60px auto; padding: 0 24px; color: #222 }
+  h1 { font-size: 22px; line-height: 1.5 }
+  h2 { font-size: 17px; margin-top: 32px }
+  p, ul { margin: 8px 0 }
+  li { margin: 6px 0 }
+  .pkg { font-family: ui-monospace, Menlo, monospace; font-size: 14px;
+         background: #f4f4f4; padding: 1px 6px; border-radius: 4px }
+  a.pkg { color: inherit; text-decoration: underline dotted }
+  pre.cmd { font: 14px/2 ui-monospace, Menlo, monospace; background: #f4f4f4;
+            padding: 12px 16px; border-radius: 6px; overflow-x: auto; user-select: all }
+  footer { margin-top: 44px; font-size: 13px; color: #999 }
+  @media (prefers-color-scheme: dark) {
+    body { background: #1c1c1e; color: #e5e5e7 }
+    .pkg { background: #3a3a3c }
+    pre.cmd { background: #2c2c2e }
+  }
 </style>
 </head>
 <body>
-<h1>这是 dsh 插件启动的专用浏览器，<span class="tag">不是病毒</span></h1>
-<p>这个浏览器窗口由 <code>dsh-rss-news-browser-fetch</code> 插件自动拉起，
-   使用与你日常浏览器隔离的独立 profile。</p>
+<h1>这是 dsh 插件打开的浏览器，不是病毒</h1>
 
-<h2>它在做什么</h2>
-<p>替插件抓取需要真实浏览器才能打开的页面（JS 渲染、反爬挑战、登录态校验）。
-   标签页会随抓取自动出现和关闭——属于正常工作，不需要理会。</p>
+<p>这个窗口是新闻插件自动打开的。它不是病毒，也不是广告软件，可以放心。</p>
 
-<h2>有什么后果</h2>
+<h2>它在干什么</h2>
+<p>有些新闻网站不提供 RSS，插件只好用真实的浏览器把网页打开、把新闻读出来。
+   过程中你会看到标签页自己打开、又自己关掉——这是正常工作，不用管它。</p>
+
+<h2>会不会影响我</h2>
 <ul>
-  <li>被抓站点的 cookie / 登录态保存在这个专用 profile 里，不碰你的日常浏览器</li>
-  <li>它能看到插件让它访问的站点内容（仅限你已授权的域）</li>
-  <li>关掉窗口 = 暂停抓取；插件下次抓取时会自动重开（连续关闭多次会转为暂停）</li>
+  <li>它用的是一套独立的浏览器数据，和你平时用的浏览器互不干扰</li>
+  <li>网站需要登录或验证时，登录状态只存在这里，不碰你的日常浏览器</li>
+  <li>不想看到它就直接关窗口——这只是暂停抓取，下次需要时它会自己再打开</li>
 </ul>
 
-<h2>如何禁用 / 卸载</h2>
-<p>终端执行 <code>dsh plugin remove dsh-rss-news-browser-fetch</code>，或在 dsh 设置页的插件管理里移除。
-   注意：依赖它的插件（如 zhuikan、快讯）在卸载后将无法抓取页面。</p>
+<h2>不想要了怎么办</h2>
+<p>在 dsh 设置里卸载 <a class="pkg" target="_blank" rel="noopener" href="https://github.com/terry2010/dsh-rss-news-browser-fetch">dsh-rss-news-browser-fetch</a> 就可以。
+   提醒一下：<a class="pkg" target="_blank" rel="noopener" href="https://github.com/terry2010/dsh-rss-news-daily">dsh-rss-news-daily</a>（新闻精选）、
+   <a class="pkg" target="_blank" rel="noopener" href="https://github.com/terry2010/dsh-rss-news-flash-kuaixun">dsh-rss-news-flash-kuaixun</a>（财经快讯）、
+   <a class="pkg" target="_blank" rel="noopener" href="https://github.com/terry2010/dsh-rss-news-zhuikan">dsh-rss-news-zhuikan</a>（追看）
+   都要靠它抓内容——卸载之后，这几个插件会有些内容抓不到。</p>
 
-<footer>本页面是插件自带的本地说明页（file://），不联网、不收集任何信息。</footer>
+<h2>关于这个插件</h2>
+<p>它最初是为了让新闻精选插件的功能更完整才开发的，做完之后发现，
+   做成一个独立插件、让大家一起用会更好。现在上面这三个插件都需要安装它，
+   才能用上全部功能。</p>
+
+<h2>怎么安装</h2>
+<p>如果对上面的插件感兴趣，在终端里依次运行下面的命令就能安装：</p>
+<pre class="cmd">dsh plugin add dsh-rss-news-daily</pre>
+<pre class="cmd">dsh plugin add dsh-rss-news-flash-kuaixun</pre>
+<pre class="cmd">dsh plugin add dsh-rss-news-zhuikan</pre>
+<p>也可以在 dsh 设置页的插件管理里搜索安装。</p>
+
+<footer>本页面是插件自带的本地说明页，不联网、不收集任何信息。</footer>
 </body>
 </html>
