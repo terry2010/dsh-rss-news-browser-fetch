@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>这是 dsh 插件启动的浏览器（不是病毒）</title>
+<style>
+  :root { color-scheme: light dark }
+  body { font: 15px/1.7 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+         max-width: 640px; margin: 48px auto; padding: 0 20px }
+  h1 { font-size: 20px }
+  h2 { font-size: 16px; margin-top: 28px }
+  code { background: rgba(127,127,127,.15); padding: 1px 5px; border-radius: 4px }
+  .tag { display: inline-block; font-size: 12px; border: 1px solid rgba(127,127,127,.4);
+         border-radius: 4px; padding: 1px 6px; margin-right: 6px; vertical-align: 2px }
+  footer { margin-top: 36px; font-size: 13px; opacity: .6 }
+</style>
+</head>
+<body>
+<h1>这是 dsh 插件启动的专用浏览器，<span class="tag">不是病毒</span></h1>
+<p>这个浏览器窗口由 <code>dsh-rss-news-browser-fetch</code> 插件自动拉起，
+   使用与你日常浏览器隔离的独立 profile。</p>
+
+<h2>它在做什么</h2>
+<p>替插件抓取需要真实浏览器才能打开的页面（JS 渲染、反爬挑战、登录态校验）。
+   标签页会随抓取自动出现和关闭——属于正常工作，不需要理会。</p>
+
+<h2>有什么后果</h2>
+<ul>
+  <li>被抓站点的 cookie / 登录态保存在这个专用 profile 里，不碰你的日常浏览器</li>
+  <li>它能看到插件让它访问的站点内容（仅限你已授权的域）</li>
+  <li>关掉窗口 = 暂停抓取；插件下次抓取时会自动重开（连续关闭多次会转为暂停）</li>
+</ul>
+
+<h2>如何禁用 / 卸载</h2>
+<p>终端执行 <code>dsh plugin remove dsh-rss-news-browser-fetch</code>，或在 dsh 设置页的插件管理里移除。
+   注意：依赖它的插件（如 zhuikan、快讯）在卸载后将无法抓取页面。</p>
+
+<footer>本页面是插件自带的本地说明页（file://），不联网、不收集任何信息。</footer>
+</body>
+</html>

@@ -1,8 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 
 import { checkAllowedUrl, sanitizeOpenUrl, normalizeInit, validateDomainFormat } from '../lib/service.js'
-import { lightPageFor } from '../lib/tabs.js'
+import { lightPageFor, INFO_PAGE_URL } from '../lib/tabs.js'
 import { classifyExit, CloseCounter } from '../lib/instance.js'
 import { hostAllowed, originAllowed, trusted, resolveWebPath } from '../lib/ui.js'
 
@@ -141,6 +143,41 @@ test('resolveWebPath: 遍历拒绝；合法路径保留（.. 字符删除的误�
 
 test('lightPageFor: 轻量页是域的 robots.txt', () => {
   assert.equal(lightPageFor('a.com'), 'https://a.com/robots.txt')
+})
+
+test('INFO_PAGE_URL: file:// 指向随包发布的说明页', () => {
+  assert.ok(INFO_PAGE_URL.startsWith('file://'), 'must be a file:// URL')
+  assert.ok(INFO_PAGE_URL.endsWith('/web/info.html'), 'must resolve to web/info.html')
+  assert.ok(existsSync(fileURLToPath(INFO_PAGE_URL)), 'info.html must ship with the package')
+})
+
+test('TabPool.ensure: file:// 说明页 tab 不被收编为域 tab', async () => {
+  const { TabPool } = await import('../lib/tabs.js')
+  const { Cdp } = await import('../lib/cdp.js')
+  const calls = []
+  // 冷启动窗口：首 tab 是说明页（file://）——不得被当成 d.com 的轻量页收编/复用
+  const pages = [{ targetId: 'info', type: 'page', url: INFO_PAGE_URL }]
+  const fake = {
+    closed: false, close() { this.closed = true },
+    async call(method, params, sessionId) {
+      calls.push({ method, params, sessionId })
+      if (method === 'Target.getTargets') return { targetInfos: pages.map((p) => ({ ...p })) }
+      if (method === 'Target.createTarget') { pages.push({ targetId: 't1', type: 'page', url: params.url }); return { targetId: 't1' } }
+      if (method === 'Target.attachToTarget') return { sessionId: 's1' }
+      if (method === 'Runtime.evaluate') return { result: { value: 'https://d.com' } }
+      return {}
+    },
+  }
+  const orig = Cdp.connect
+  Cdp.connect = async () => fake
+  try {
+    const pool = new TabPool(fakeInst(), { info() {}, warn() {}, error() {} })
+    const tab = await pool.ensure('d.com')
+    assert.equal(tab.targetId, 't1', 'must create a fresh domain tab, not adopt the info page')
+    assert.ok(pages.some((p) => p.targetId === 'info'), 'info tab must be left alone')
+    assert.ok(!calls.some((c) => c.method === 'Target.closeTarget' && c.params.targetId === 'info'),
+      'info tab must never be closed by the pool')
+  } finally { Cdp.connect = orig }
 })
 
 // ---- TabPool 孤儿 tab 收割（ensure 修复失败/attach 失败两条泄漏路径） ----

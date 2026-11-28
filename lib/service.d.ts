@@ -73,7 +73,7 @@ export declare class BrowserFetchService extends Service {
     openForAuth(domain: string, url?: string): Promise<boolean>;
     /** 用户连关后手动恢复实例。 */
     resume(): void;
-    /** 设置页「打开 Chrome」：实例未起则带 URL 冷启动，已起则前台开 tab。空值开 about:blank。 */
+    /** 设置页「打开 Chrome」：实例未起则拉起（首 tab 固定为说明页），已起则前台开 tab。空值开 about:blank。 */
     openWindow(url?: string): Promise<string>;
     /** 设置页「清除所有数据」：杀实例 + 删整个数据目录（profile cookie/缓存/声明状态全清）。 */
     clearAllData(): Promise<void>;

@@ -129,15 +129,15 @@ export class ChromeInstance {
   consumeColdStart(): boolean { const c = this.coldStart; this.coldStart = false; return c }
 
   /** 懒拉起：未启动则拉起并等待就绪；已暂停/无浏览器则抛错。 */
-  async ensure(firstUrl?: string): Promise<InstanceInfo> {
+  async ensure(): Promise<InstanceInfo> {
     if (this.paused) throw new Error('browser-fetch paused (user closed the instance repeatedly)')
     if (!this.binary) throw new Error('no Chromium-based browser found')
     if (this.info && this.proc && !this.proc.killed) return this.info
-    this.starting ??= this.spawn(firstUrl).finally(() => { this.starting = undefined })
+    this.starting ??= this.spawn().finally(() => { this.starting = undefined })
     return this.starting
   }
 
-  private async spawn(firstUrl?: string): Promise<InstanceInfo> {
+  private async spawn(): Promise<InstanceInfo> {
     await this.reapOrphan()
     const port = await freePort()
     mkdirSync(this.profileDir, { recursive: true })
@@ -149,11 +149,12 @@ export class ChromeInstance {
       '--disable-features=Translate',
       '--disable-session-crashed-bubble',
       '--hide-crash-restore-bubble',
-      '--silent-launch', // macOS：拉起不抢前台焦点（worker 路径随后 CDP 最小化，用户路径照常显示）
+      // macOS：拉起不抢前台焦点。注意它同时压掉启动窗口——命令行 URL 参数会被整个吞掉
+      // （实测：无 page target 产出），所以首 tab 说明页改由 TabPool 冷启动时经 CDP 创建。
+      '--silent-launch',
     ]
     const proxy = this.proxyUrl?.()
     if (proxy) args.push(`--proxy-server=${proxy}`)
-    args.push(firstUrl ?? 'about:blank')
     this.ourKill = false
     this.booting = true
     const proc = spawn(this.binary!, args, { detached: true, stdio: 'ignore' })

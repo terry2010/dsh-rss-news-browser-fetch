@@ -171,7 +171,7 @@ export class BrowserFetchService extends Service {
     this.inst.resume()
   }
 
-  /** 设置页「打开 Chrome」：实例未起则带 URL 冷启动，已起则前台开 tab。空值开 about:blank。 */
+  /** 设置页「打开 Chrome」：实例未起则拉起（首 tab 固定为说明页），已起则前台开 tab。空值开 about:blank。 */
   async openWindow(url?: string): Promise<string> {
     const target = sanitizeOpenUrl(url)
     if (this.inst.paused) this.inst.resume()

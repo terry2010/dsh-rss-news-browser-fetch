@@ -19,6 +19,10 @@ interface TargetInfo {
   url: string
 }
 
+/** Chrome 冷启动首 tab：随包发布的静态说明页（lib/tabs.js → ../web/info.html）。
+ *  file:// 无 hostname——不会进 tab 池、不被 sweep/收编，用户自己关掉就关掉。 */
+export const INFO_PAGE_URL = new URL('../web/info.html', import.meta.url).href
+
 /** 域的轻量页：API 所在源的 robots.txt（同源保证；失败时退回域根页）。 */
 export function lightPageFor(domain: string): string {
   return `https://${domain}/robots.txt`
@@ -48,9 +52,10 @@ export class TabPool {
     this.log = log
   }
 
-  /** firstUrl 只在冷启动生效——窗口首 tab 直接开目标页，不留 about:blank 空壳。 */
-  private async conn(firstUrl?: string): Promise<{ cdp: Cdp; info: InstanceInfo }> {
-    const info = await this.inst.ensure(firstUrl)
+  /** 实例 + CDP 连接 + 冷启动边沿。冷启动由首个 conn 消费：先建说明页首 tab
+   *  （--silent-launch 会吞掉命令行 URL 参数，必须显式 createTarget 才有这个 tab）。 */
+  private async conn(): Promise<{ cdp: Cdp; info: InstanceInfo; cold: boolean }> {
+    const info = await this.inst.ensure()
     if (!this.cdp || this.cdp.closed) {
       // 并发去重：两个同时到达的 conn 只建一条 WS，否则先建的那条会泄漏
       this.connecting ??= Cdp.connect(info.browserWsUrl)
@@ -58,7 +63,16 @@ export class TabPool {
         .finally(() => { this.connecting = undefined })
       await this.connecting
     }
-    return { cdp: this.cdp!, info }
+    const cold = this.inst.consumeColdStart()
+    if (cold) await this.createInfoTab(this.cdp!)
+    return { cdp: this.cdp!, info, cold }
+  }
+
+  /** 说明页首 tab：createTarget 在无窗口时会连窗口一起建；后台开不抢焦。
+   *  不进 poolTargets/this.tabs——sweep 与域收编都碰不到。失败不阻塞（纯展示件）。 */
+  private async createInfoTab(cdp: Cdp): Promise<void> {
+    await cdp.call('Target.createTarget', { url: INFO_PAGE_URL, background: true })
+      .catch((e) => this.log.info(`info page tab create ignored: ${(e as Error).message}`))
   }
 
   /** 窗口显隐：worker 冷启动最小化（无声基建），用户主动操作恢复前台。best-effort，失败不阻塞。 */
@@ -87,8 +101,7 @@ export class TabPool {
 
   private async ensure0(domain: string, coldWindowState: 'minimized' | 'normal'): Promise<PageTab> {
     const want = lightPageFor(domain)
-    const { cdp } = await this.conn(want)
-    const cold = this.inst.consumeColdStart()
+    const { cdp, cold } = await this.conn()
     if (cold) await this.setWindowState(cdp, coldWindowState)
     const sameHost = (u: string) => u === want || safeUrl(u)?.hostname === domain
 
@@ -117,10 +130,9 @@ export class TabPool {
       await cdp.call('Target.closeTarget', { targetId: cached.targetId }).catch(() => {})
     }
 
-    // 找已存在的同域 tab：仅冷启动时首 tab 可能还在导航中——先等它落地，避免同 URL 双开。
-    // （非冷启动的缓存 miss 直接 createTarget，不再白等 3.2s 轮询）
+    // 找已存在的同域 tab（WS 重连后旧池 tab 还活着的收编场景）；
+    // 说明页首 tab 是 file:// 无 hostname，永不命中这里。
     let target = pages.find((t) => sameHost(t.url))
-    if (!target && cold) target = await this.waitForTarget(cdp, (t) => sameHost(t.url))
     let created = false
     if (!target) {
       const { targetId } = await cdp.call<{ targetId: string }>('Target.createTarget', { url: want, background: true })
@@ -149,17 +161,6 @@ export class TabPool {
       }
       throw e
     }
-  }
-
-  /** 短轮询等一个满足条件的 page target 出现（冷启动首个 tab 正在导航时用）。 */
-  private async waitForTarget(cdp: Cdp, match: (t: TargetInfo) => boolean, tries = 8): Promise<TargetInfo | undefined> {
-    for (let i = 0; i < tries; i++) {
-      await sleep(400)
-      const { targetInfos } = await cdp.call<{ targetInfos: TargetInfo[] }>('Target.getTargets')
-      const hit = (targetInfos ?? []).find((t) => t.type === 'page' && match(t))
-      if (hit) return hit
-    }
-    return undefined
   }
 
   /** 等 target 落地到 match 的 URL（最多 8s）。失败不算致命——fetch 时再验 origin。 */
@@ -205,7 +206,7 @@ export class TabPool {
 
   /** 激活 tab 到前台（授权态：用户登录/过验证）。 */
   async activate(domain: string): Promise<void> {
-    const { cdp } = await this.conn(lightPageFor(domain))
+    const { cdp } = await this.conn()
     await this.setWindowState(cdp, 'normal') // 可能缩在 Dock——恢复
     const tab = await this.ensure(domain, 'normal') // 用户路径：冷启动也不最小化
     await cdp.call('Target.activateTarget', { targetId: tab.targetId })
@@ -213,8 +214,8 @@ export class TabPool {
 
   /** 用户主动开一个前台页面（设置页「打开 Chrome」/授权 URL）——不走域白名单，用户的窗口用户作主。 */
   async openPage(url: string): Promise<void> {
-    const { cdp } = await this.conn(url)
-    const cold = this.inst.consumeColdStart()
+    // conn 内部消费冷启动边沿（顺带建说明页首 tab）——这里只需把窗口恢复前台
+    const { cdp } = await this.conn()
     await this.setWindowState(cdp, 'normal')
     const { targetInfos } = await cdp.call<{ targetInfos: TargetInfo[] }>('Target.getTargets')
     const pages = (targetInfos ?? []).filter((t) => t.type === 'page')
@@ -226,11 +227,6 @@ export class TabPool {
         ? pages.find((t) => safeUrl(t.url)?.origin === parsed.origin)
         : undefined)
     if (existing) { await bring(existing); return }
-    // 冷启动时窗口首 tab 已在本 URL 导航中——等它出现而不是再开一个
-    if (cold && parsed) {
-      const hit = await this.waitForTarget(cdp, (t) => t.url === url || safeUrl(t.url)?.origin === parsed.origin, 4)
-      if (hit) { await bring(hit); return }
-    }
     const { targetId } = await cdp.call<{ targetId: string }>('Target.createTarget', { url })
     await cdp.call('Target.activateTarget', { targetId })
   }

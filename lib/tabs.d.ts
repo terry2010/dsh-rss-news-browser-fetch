@@ -9,6 +9,9 @@ export interface PageTab {
     sessionId: string;
     url: string;
 }
+/** Chrome 冷启动首 tab：随包发布的静态说明页（lib/tabs.js → ../web/info.html）。
+ *  file:// 无 hostname——不会进 tab 池、不被 sweep/收编，用户自己关掉就关掉。 */
+export declare const INFO_PAGE_URL: string;
 /** 域的轻量页：API 所在源的 robots.txt（同源保证；失败时退回域根页）。 */
 export declare function lightPageFor(domain: string): string;
 export declare class TabPool {
@@ -28,16 +31,18 @@ export declare class TabPool {
     /** 返回 true 的域跳过漂移修复——授权登录中（用户可能正跨域 OAuth），抢回 tab 会打断流程。
      *  watchdog 巡检与 ensure 的缓存修复共用这一谓词。 */
     skipDrift?: ((domain: string) => boolean) | undefined);
-    /** firstUrl 只在冷启动生效——窗口首 tab 直接开目标页，不留 about:blank 空壳。 */
+    /** 实例 + CDP 连接 + 冷启动边沿。冷启动由首个 conn 消费：先建说明页首 tab
+     *  （--silent-launch 会吞掉命令行 URL 参数，必须显式 createTarget 才有这个 tab）。 */
     private conn;
+    /** 说明页首 tab：createTarget 在无窗口时会连窗口一起建；后台开不抢焦。
+     *  不进 poolTargets/this.tabs——sweep 与域收编都碰不到。失败不阻塞（纯展示件）。 */
+    private createInfoTab;
     /** 窗口显隐：worker 冷启动最小化（无声基建），用户主动操作恢复前台。best-effort，失败不阻塞。 */
     private setWindowState;
     /** 取/建某域的轻量页 tab，返回 attach 好的 sessionId。并发调用按 domain 去重。
      *  coldWindowState：冷启动时窗口怎么摆——worker 路径最小化，用户路径（activate）恢复前台。 */
     ensure(domain: string, coldWindowState?: 'minimized' | 'normal'): Promise<PageTab>;
     private ensure0;
-    /** 短轮询等一个满足条件的 page target 出现（冷启动首个 tab 正在导航时用）。 */
-    private waitForTarget;
     /** 等 target 落地到 match 的 URL（最多 8s）。失败不算致命——fetch 时再验 origin。 */
     private waitLoaded;
     /** tab 当前 location.origin 的 hostname；opaque origin（'null'）等解析失败 → undefined。 */
