@@ -21,9 +21,9 @@
 
 - **专用 Chrome 实例**：懒拉起（首次 fetch 才启动），独立持久 profile——cookie/登录态与日常浏览器完全隔离，登录一次长期有效
 - **域白名单**：调用方 `declareDomains` 显式声明可抓域，只放行声明过的精确 host（同源语义），无开放代理面
-- **域→tab 池**：每个 API 域一个轻量同源页（默认 `robots.txt`，失败自动回退域根页），页面内 fetch 走 `Runtime.evaluate`
+- **分层 tab 生命周期**：API fetch 使用每域一个轻量同源页（默认 `robots.txt`；新版 Chromium 优先进不进标签栏的 hidden target，旧浏览器回退后台 tab）；JS 渲染抓取使用临时真实页面，抓完即关
 - **授权流**：adapter 判定需要登录/交互验证后 `markAuthRequired`，`openForAuth` 把 tab 顶到前台，由**用户本人**像日常浏览一样完成登录/验证；授权中自动暂停漂移巡检
-- **watchdog**：周期巡检——tab 被关自动重建、URL 漂移自动拉回、实例崩溃自动重拉；用户连续关闭 ≥3 次转为暂停（尊重用户意愿），设置页可手动恢复
+- **watchdog + idle 回收**：周期巡检——tab 被关自动重建、URL 漂移自动拉回、实例崩溃自动重拉、脱管孤儿重试收割；池化轻量页 idle 1h 自动关闭，授权中的域跳过；用户连续关闭 ≥3 次转为暂停（尊重用户意愿），设置页可手动恢复
 - **冷启动静默**：worker 路径拉起时窗口最小化——浏览器传输是无声基建
 - **设置页**：`/dsh-rss-news-browser-fetch/` 查看实例/域/授权状态、「打开 Chrome」调试入口、「清除所有数据」（cookie/登录态/声明全清）
 
@@ -56,10 +56,11 @@ export function apply(ctx: Context) {
 | `fetch(domain, url, init?)` | 域同源页内执行 fetch，返回 `{ status, body }` |
 | `markAuthRequired(domain, on?)` | 标记/清除「需用户授权」（登录墙/交互验证命中时） |
 | `authRequired(domain)` | 查询域是否待授权 |
-| `openForAuth(domain, url?)` | 把域 tab 顶到前台让用户登录/过验证 |
+| `openForAuth(domain, url?)` | 前台打开授权页让用户登录/过验证（用户页不自动关闭） |
+| `releaseDomain(domain, caller?)` | 释放某域的池化轻量 tab；传 caller 时先撤销该调用方声明，若其他调用方仍共享该域则不关闭（apiVersion 3） |
 | `resume()` / `status()` | 手动恢复暂停实例 / 状态查询 |
 
-服务名：`browserFetch` · apiVersion: 2
+服务名：`browserFetch` · apiVersion: 3
 
 > 使用注意：本服务访问的是用户本可在浏览器中手动打开的页面；调用方插件及最终用户应自行确认并遵守目标站点的访问条款。
 

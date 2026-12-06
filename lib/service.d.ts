@@ -2,6 +2,7 @@
  * browserFetch 服务（公开 API 面，进 semver）：
  *   declareDomains(caller, domains)  声明式域白名单——只放行声明过的域，意图显式可审计
  *   fetch(domain, url, init?)        唯一抓取面：在域的轻量同源页内执行 fetch（不暴露裸 evaluate）
+ *   releaseDomain(domain)            释放池化轻量 tab（删除/禁用站点等生命周期清理）
  *   authRequired(domain) / openForAuth(domain) / markAuthRequired(domain)
  *   status()                         实例/域/暂停状态展示
  *
@@ -37,7 +38,7 @@ export interface RenderHtmlResult {
     url: string;
 }
 export declare class BrowserFetchService extends Service {
-    readonly apiVersion = 2;
+    readonly apiVersion = 3;
     private readonly log;
     private readonly dataDir;
     private readonly inst;
@@ -53,6 +54,8 @@ export declare class BrowserFetchService extends Service {
     });
     /** 调用方先声明域——只放行声明过的域（精确 host）。 */
     declareDomains(caller: string, domains: string[]): void;
+    /** 从 caller 声明里移除一个域后重算并集白名单。 */
+    private undeclare;
     /** url 的 hostname 必须精确等于已声明域——白名单唯一防线（纯函数实现见文件尾，导出供测试）。 */
     private assertAllowed;
     /** 域的轻量同源页内执行 fetch。实例未启动时懒拉起。 */
@@ -65,6 +68,9 @@ export declare class BrowserFetchService extends Service {
     renderHtml(domain: string, url: string, opts?: {
         waitMs?: number;
     }): Promise<RenderHtmlResult>;
+    /** 释放某域的池化轻量 tab（站点禁用/删除/规则换域）。幂等；授权/用户手动 openPage 的页不受影响。
+     *  传 caller 时先从该调用方声明中移除域并重建并集白名单；若其他调用方仍声明同域，则不关闭共享 tab。 */
+    releaseDomain(domain: string, caller?: string): Promise<boolean>;
     /** 某域当前是否需要用户授权（登录墙/验证码）——adapter 置位，源包据此标源状态。 */
     authRequired(domain: string): boolean;
     /** adapter 判定登录墙/挑战页后调用；恢复后再 markAuthRequired(domain,false)。 */

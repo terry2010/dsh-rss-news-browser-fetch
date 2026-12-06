@@ -274,7 +274,7 @@ test('TabPool.sweep: 收割脱管的池属孤儿 tab，用户页不受波及', a
   Cdp.connect = async () => fake
   try {
     const pool = new TabPool(fakeInst(), { info() {}, warn() {}, error() {} })
-    pool.tabs.set('d.com', { targetId: 't_ok', sessionId: 's1', url: 'https://d.com/robots.txt' })
+    pool.tabs.set('d.com', { targetId: 't_ok', sessionId: 's1', url: 'https://d.com/robots.txt', lastUsedAt: Date.now() })
     pool.poolTargets.add('t_ok')
     pool.poolTargets.add('t_orphan') // 池曾经建过、map 已丢——典型孤儿
     await pool.sweep()
@@ -284,5 +284,217 @@ test('TabPool.sweep: 收割脱管的池属孤儿 tab，用户页不受波及', a
     )
     assert.equal(pool.poolTargets.has('t_user'), false)
     assert.equal(pool.poolTargets.has('t_ok'), true, 'live tracked tab stays registered')
+  } finally { Cdp.connect = orig }
+})
+
+test('TabPool: hidden target 创建参数与 viewport 补偿；type=other 仍被池管理', async () => {
+  const { TabPool } = await import('../lib/tabs.js')
+  const { Cdp } = await import('../lib/cdp.js')
+  const calls = []
+  const pages = []
+  const fake = {
+    closed: false, close() { this.closed = true },
+    async call(method, params, sessionId) {
+      calls.push({ method, params, sessionId })
+      if (method === 'Target.getTargets') return { targetInfos: pages.map((p) => ({ ...p })) }
+      if (method === 'Target.createTarget') {
+        const t = { targetId: 'h1', type: params.hidden ? 'other' : 'page', url: params.url }
+        pages.push(t)
+        return { targetId: 'h1' }
+      }
+      if (method === 'Target.attachToTarget') return { sessionId: 'hs1' }
+      if (method === 'Runtime.evaluate') return { result: { value: 'https://d.com' } }
+      return {}
+    },
+  }
+  const orig = Cdp.connect
+  Cdp.connect = async () => fake
+  try {
+    const pool = new TabPool(fakeInst(), { info() {}, warn() {}, error() {} })
+    const tab = await pool.ensure('d.com')
+    assert.equal(tab.targetId, 'h1')
+    assert.equal(tab.hidden, true)
+    const create = calls.find((c) => c.method === 'Target.createTarget')
+    assert.equal(create.params.hidden, true, 'modern Chromium should first try hidden target')
+    assert.equal(create.params.background, true)
+    assert.ok(calls.some((c) => c.method === 'Emulation.setDeviceMetricsOverride' && c.params.width > 0),
+      'hidden target has 0x0 initial viewport; pool must override it')
+  } finally { Cdp.connect = orig }
+})
+
+test('TabPool: hidden 不可用时回退普通后台 tab，且后续不再重复尝试 hidden', async () => {
+  const { TabPool } = await import('../lib/tabs.js')
+  const { Cdp } = await import('../lib/cdp.js')
+  const creates = []
+  const pages = []
+  const fake = {
+    closed: false, close() { this.closed = true },
+    async call(method, params) {
+      if (method === 'Target.getTargets') return { targetInfos: pages.map((p) => ({ ...p })) }
+      if (method === 'Target.createTarget') {
+        creates.push(params)
+        if (params.hidden) throw new Error('Invalid parameters: hidden')
+        const id = `v${creates.filter((p) => !p.hidden).length}`
+        pages.push({ targetId: id, type: 'page', url: params.url })
+        return { targetId: id }
+      }
+      if (method === 'Target.attachToTarget') return { sessionId: `s${pages.length}` }
+      if (method === 'Runtime.evaluate') return { result: { value: 'https://d.com' } }
+      return {}
+    },
+  }
+  const orig = Cdp.connect
+  Cdp.connect = async () => fake
+  try {
+    const pool = new TabPool(fakeInst(), { info() {}, warn() {}, error() {} })
+    await pool.ensure('d.com')
+    assert.deepEqual(creates.map((p) => !!p.hidden), [true, false], 'first falls back once, no duplicate visible leak')
+    assert.equal(pages.length, 1)
+  } finally { Cdp.connect = orig }
+})
+
+test('TabPool.sweep: idle 域 tab 会回收；授权中域跳过', async () => {
+  const { TabPool } = await import('../lib/tabs.js')
+  const { Cdp } = await import('../lib/cdp.js')
+  const calls = []
+  const pages = [
+    { targetId: 't_idle', type: 'page', url: 'https://idle.com/robots.txt' },
+    { targetId: 't_auth', type: 'page', url: 'https://auth.com/robots.txt' },
+  ]
+  const fake = {
+    closed: false, close() { this.closed = true },
+    async call(method, params) {
+      calls.push({ method, params })
+      if (method === 'Target.getTargets') return { targetInfos: pages.map((p) => ({ ...p })) }
+      if (method === 'Target.closeTarget') {
+        const i = pages.findIndex((p) => p.targetId === params.targetId)
+        if (i >= 0) pages.splice(i, 1)
+        return { success: true }
+      }
+      if (method === 'Runtime.evaluate') return { result: { value: 'https://idle.com/robots.txt' } }
+      return {}
+    },
+  }
+  const orig = Cdp.connect
+  Cdp.connect = async () => fake
+  try {
+    const pool = new TabPool(fakeInst(), { info() {}, warn() {}, error() {} }, (d) => d === 'auth.com', { idleTtlMs: 60_000 })
+    pool.tabs.set('idle.com', { targetId: 't_idle', sessionId: 's1', url: 'https://idle.com/robots.txt', lastUsedAt: Date.now() - 61_000 })
+    pool.tabs.set('auth.com', { targetId: 't_auth', sessionId: 's2', url: 'https://auth.com/robots.txt', lastUsedAt: Date.now() - 61_000 })
+    pool.poolTargets.add('t_idle')
+    pool.poolTargets.add('t_auth')
+    await pool.sweep()
+    assert.deepEqual(calls.filter((c) => c.method === 'Target.closeTarget').map((c) => c.params.targetId), ['t_idle'])
+    assert.equal(pool.tabs.has('idle.com'), false)
+    assert.equal(pool.tabs.has('auth.com'), true, 'auth-required domain must not be idle-closed while user may be verifying')
+  } finally { Cdp.connect = orig }
+})
+
+test('TabPool.closeDomain: 显式释放域 tab；close 失败仍保留 registry 供 sweep 重试', async () => {
+  const { TabPool } = await import('../lib/tabs.js')
+  const { Cdp } = await import('../lib/cdp.js')
+  const pages = [{ targetId: 't1', type: 'page', url: 'https://d.com/robots.txt' }]
+  let failClose = true
+  const fake = {
+    closed: false, close() { this.closed = true },
+    async call(method, params) {
+      if (method === 'Target.getTargets') return { targetInfos: pages.map((p) => ({ ...p })) }
+      if (method === 'Target.closeTarget') {
+        if (failClose) throw new Error('cdp timeout: Target.closeTarget')
+        const i = pages.findIndex((p) => p.targetId === params.targetId)
+        if (i >= 0) pages.splice(i, 1)
+        return { success: true }
+      }
+      if (method === 'Runtime.evaluate') return { result: { value: 'https://d.com/robots.txt' } }
+      return {}
+    },
+  }
+  const orig = Cdp.connect
+  Cdp.connect = async () => fake
+  try {
+    const pool = new TabPool(fakeInst(), { info() {}, warn() {}, error() {} })
+    pool.tabs.set('d.com', { targetId: 't1', sessionId: 's1', url: 'https://d.com/robots.txt', lastUsedAt: Date.now() })
+    pool.poolTargets.add('t1')
+    assert.equal(await pool.closeDomain('d.com'), true)
+    assert.equal(pool.tabs.has('d.com'), false)
+    assert.equal(pool.poolTargets.has('t1'), true, 'failed close must stay registered for retry')
+    failClose = false
+    await pool.sweep()
+    assert.equal(pages.length, 0, 'sweep retries and eventually closes the target')
+    assert.equal(pool.poolTargets.has('t1'), false)
+  } finally { Cdp.connect = orig }
+})
+
+test('TabPool.renderPage: 使用临时可见 tab，抓取结束即关闭；不关域池 tab', async () => {
+  const { TabPool } = await import('../lib/tabs.js')
+  const { Cdp } = await import('../lib/cdp.js')
+  const calls = []
+  const pages = []
+  const fake = {
+    closed: false, close() { this.closed = true },
+    async call(method, params, sessionId) {
+      calls.push({ method, params, sessionId })
+      if (method === 'Target.getTargets') return { targetInfos: pages.map((p) => ({ ...p })) }
+      if (method === 'Target.createTarget') {
+        pages.push({ targetId: 'r1', type: 'page', url: params.url })
+        return { targetId: 'r1' }
+      }
+      if (method === 'Target.attachToTarget') return { sessionId: 'rs1' }
+      if (method === 'Runtime.evaluate') {
+        const expr = String(params.expression)
+        if (expr.includes('document.readyState')) return { result: { value: true } }
+        return { result: { value: JSON.stringify({ u: 'https://d.com/final', h: '<html>rendered</html>' }) } }
+      }
+      if (method === 'Target.closeTarget') {
+        const i = pages.findIndex((p) => p.targetId === params.targetId)
+        if (i >= 0) pages.splice(i, 1)
+        return { success: true }
+      }
+      return {}
+    },
+  }
+  const orig = Cdp.connect
+  Cdp.connect = async () => fake
+  try {
+    const pool = new TabPool(fakeInst(), { info() {}, warn() {}, error() {} })
+    const r = await pool.renderPage('d.com', 'https://d.com/list', { waitMs: 0 })
+    assert.equal(r.url, 'https://d.com/final')
+    assert.match(r.html, /rendered/)
+    const create = calls.find((c) => c.method === 'Target.createTarget')
+    assert.equal(create.params.hidden, undefined, 'render path must use a normal visible-background target, not a hidden 0x0 target')
+    assert.deepEqual(calls.filter((c) => c.method === 'Target.closeTarget').map((c) => c.params.targetId), ['r1'])
+    assert.equal(pages.length, 0)
+    assert.equal(pool.poolTargets.has('r1'), false, 'successfully closed ephemeral tab must not enter orphan registry')
+  } finally { Cdp.connect = orig }
+})
+
+test('TabPool.ensure: 不收编未登记的用户同域页，避免 idle 回收误关用户 tab', async () => {
+  const { TabPool } = await import('../lib/tabs.js')
+  const { Cdp } = await import('../lib/cdp.js')
+  const creates = []
+  const pages = [{ targetId: 'user1', type: 'page', url: 'https://d.com/robots.txt' }]
+  const fake = {
+    closed: false, close() { this.closed = true },
+    async call(method, params) {
+      if (method === 'Target.getTargets') return { targetInfos: pages.map((p) => ({ ...p })) }
+      if (method === 'Target.createTarget') {
+        creates.push(params)
+        const id = `pool${creates.length}`
+        pages.push({ targetId: id, type: params.hidden ? 'other' : 'page', url: params.url })
+        return { targetId: id }
+      }
+      if (method === 'Target.attachToTarget') return { sessionId: `s${creates.length}` }
+      if (method === 'Runtime.evaluate') return { result: { value: 'https://d.com' } }
+      return {}
+    },
+  }
+  const orig = Cdp.connect
+  Cdp.connect = async () => fake
+  try {
+    const pool = new TabPool(fakeInst(), { info() {}, warn() {}, error() {} })
+    const tab = await pool.ensure('d.com')
+    assert.equal(creates.length, 1, 'must create a pool-owned worker instead of adopting the user page')
+    assert.notEqual(tab.targetId, 'user1')
+    assert.equal(pool.poolTargets.has('user1'), false, 'user page must stay outside pool ownership')
   } finally { Cdp.connect = orig }
 })

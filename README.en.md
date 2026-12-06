@@ -21,9 +21,9 @@ Some data endpoints respond unreliably to non-browser clients — a plugin's Nod
 
 - **Dedicated Chrome instance** — lazily spawned on first fetch; isolated persistent profile, so cookies/login state are fully separate from the user's daily browser. Login once, session persists.
 - **Domain whitelist** — callers declare fetchable domains via `declareDomains`; only declared exact hosts pass (same-origin semantics). No open proxy surface.
-- **Domain→tab pool** — one light same-origin page per API domain (`robots.txt` by default, automatic fallback to the domain root when it fails); page `fetch` runs through `Runtime.evaluate`.
+- **Layered tab lifecycle** — API fetches use one light same-origin page per domain (`robots.txt` by default; newer Chromium versions prefer hidden targets outside the tab strip, older browsers fall back to background tabs). JS rendering uses a temporary real page that closes after extraction.
 - **Auth flow** — adapters mark `markAuthRequired` on login walls/interactive checks; `openForAuth` brings the domain tab to the foreground so the *user* completes sign-in/verification once, exactly like a normal visit.
-- **Watchdog** — periodic sweep rebuilds closed tabs, pulls drifted tabs back, respawns crashed instances; after 3 consecutive user closes the instance pauses (respecting user intent) and can be resumed manually.
+- **Watchdog + idle reclamation** — periodic sweep rebuilds closed tabs, pulls drifted tabs back, respawns crashed instances, and retries orphan cleanup. Idle pooled lightweight tabs close after 1 hour (authorization flows are skipped); after 3 consecutive user closes the instance pauses and can be resumed manually.
 - **Silent cold start** — worker-path spawns minimize the window; the browser transport stays invisible infrastructure.
 - **Settings page** — instance/domain/auth status at `/dsh-rss-news-browser-fetch/`, "open Chrome" debug entry, "clear all data" (cookies, login state, declarations wiped).
 
@@ -56,10 +56,11 @@ export function apply(ctx: Context) {
 | `fetch(domain, url, init?)` | Page-context fetch, returns `{ status, body }` |
 | `markAuthRequired(domain, on?)` | Mark/clear "user auth needed" (login wall / interactive check detected) |
 | `authRequired(domain)` | Query whether a domain currently awaits auth |
-| `openForAuth(domain, url?)` | Bring the domain's tab forward for user login/verification |
+| `openForAuth(domain, url?)` | Open a foreground authorization page for user login/verification (user pages are not auto-closed) |
+| `releaseDomain(domain, caller?)` | Release a domain's pooled lightweight tab; with `caller`, first withdraws that caller's declaration and does not close the tab while another caller still shares the domain (apiVersion 3) |
 | `resume()` / `status()` | Resume a paused instance / query instance status |
 
-Service name: `browserFetch` · apiVersion: 2
+Service name: `browserFetch` · apiVersion: 3
 
 ## Internals
 
